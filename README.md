@@ -79,6 +79,13 @@ The script locates `fxc.exe`, exports `GPUI_FXC_PATH`, runs `cargo build --relea
 
 The Windows build embeds the Spread icon and version metadata, so Explorer and the taskbar show the app icon, and it links as a GUI executable so opening a workbook never flashes a console window. Keyboard shortcuts use Ctrl where macOS uses Cmd: `Ctrl+C` copies the selection, `Ctrl+F` finds, `Ctrl+O` opens a file, `Ctrl+,` opens settings.
 
+### Viewing behaviour
+
+- On Windows a workbook opens maximized; restoring it keeps the 1100x720 default as the restore size.
+- The grid is stretched to the window width: columns grow evenly until the sheet fills the content area, so small sheets no longer leave a blank strip on the right.
+- CSV and Parquet files have no column widths of their own, so columns are measured from the first 200 rows (wide characters count double). A column is capped at 360 px; when the sheet is still wider than the window, the horizontal scrollbar appears. The vertical scrollbar only appears when the rows do not fit.
+- A banner under the title bar and a small badge in the title bar remind you that Spread only previews workbooks and that editing needs Excel or equivalent software. Dismiss the banner with its button, or turn it off for good in Settings; the choice is stored in `%APPDATA%\Spread\settings.json`.
+
 ### Windows integration
 
 When Spread is the active window it draws its own title bar with minimize, maximize/restore (double-click the title bar) and close buttons, sized for the current DPI. Windows sizes the initial window to 90% of the primary display, so 150%-scaled laptops still get a window that fits, and sets a minimum window size so the grid stays usable.

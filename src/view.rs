@@ -20,8 +20,8 @@ use crate::{
     ui::{self, TITLE_BAR_BG, TITLE_BAR_BORDER, TITLE_BAR_HEIGHT, TITLE_TEXT},
     workbook::{
         CellBorders, CellCoord, CellData, CellDisplayFormat, CellRange, CellRawValue,
-        SearchDirection, SelectionEdgeSides, SheetData, SheetMerges, SheetRowLayout, WorkbookData,
-        find_next_match,
+        DEFAULT_COLUMN_WIDTH, SearchDirection, SelectionEdgeSides, SheetData, SheetMerges,
+        SheetRowLayout, WorkbookData, find_next_match,
     },
 };
 
@@ -52,6 +52,18 @@ const FORMULA_BAR_LINE_HEIGHT: f32 = 17.0;
 const FORMULA_BAR_VERTICAL_PADDING: f32 = 12.0;
 const CELL_HORIZONTAL_PADDING: f32 = 16.0;
 const FOOTER_HEIGHT: f32 = 32.0;
+/// Height of the "preview only" banner shown when a workbook is opened.
+const NOTICE_BAR_HEIGHT: f32 = 36.0;
+/// Rows sampled when sizing columns to their content.
+const AUTOFIT_SAMPLE_ROWS: usize = 200;
+/// Widest a content-sized column may become before it just scrolls.
+const AUTOFIT_MAX_COLUMN_WIDTH: f32 = 360.0;
+/// Approximate advance width of one character at the cell font size.
+const CHARACTER_WIDTH: f32 = 7.0;
+const NOTICE_BG: u32 = 0xff_f7_e6;
+const NOTICE_BORDER: u32 = 0xef_dc_ae;
+const NOTICE_TEXT: u32 = 0x6b_4b_00;
+const NOTICE_BUTTON_BG: u32 = 0x1a_73_e8;
 const RESIZE_HANDLE_SIZE: f32 = 6.0;
 const FREEZE_HANDLE_HIT_SIZE: f32 = 8.0;
 const FREEZE_HANDLE_VISUAL_SIZE: f32 = 4.0;
@@ -167,6 +179,11 @@ pub(crate) struct SpreadsheetViewer {
     /// query, focus handle, and a sequence counter used to discard stale
     /// background-search results.
     search: Option<SearchState>,
+    /// Whether the "preview only" banner is still visible for this window.
+    notice_visible: bool,
+    /// The layout used by the last render, including the viewport stretch.
+    /// Pointer-to-column mapping during freeze drags must match what is drawn.
+    rendered_layout: Option<SheetLayout>,
 }
 
 // The flags below are independent state, not modes of a single state machine,
@@ -356,6 +373,54 @@ struct SheetLayout {
     merges: SheetMerges,
 }
 
+/// Column widths for a sheet, sized to the content where the source does not
+/// provide its own.
+///
+/// XLSX files carry real column widths, so those are kept. CSV and Parquet
+/// report the uniform default for every column, which leaves long cells
+/// truncated and short ones padded, so those sheets are measured from a sample
+/// of rows instead. A column never grows past [`AUTOFIT_MAX_COLUMN_WIDTH`]; that
+/// is what turns a too-wide sheet into horizontal scrolling instead of an
+/// unreadable layout.
+fn content_column_widths(sheet: &SheetData) -> Vec<f32> {
+    let col_count = sheet.col_count();
+    let mut widths = (0..col_count)
+        .map(|col_ix| sheet.column_width(col_ix))
+        .collect::<Vec<_>>();
+
+    let uniform_default = widths
+        .iter()
+        .all(|width| (width - DEFAULT_COLUMN_WIDTH).abs() < 0.5);
+    if !uniform_default || col_count == 0 {
+        return widths;
+    }
+
+    let row_count = sheet.row_count().min(AUTOFIT_SAMPLE_ROWS);
+    for row_ix in 0..row_count {
+        for (col_ix, width) in widths.iter_mut().enumerate() {
+            let needed = text_pixel_width(&sheet.cell_data(row_ix, col_ix).value);
+            if needed > *width {
+                *width = needed.min(AUTOFIT_MAX_COLUMN_WIDTH);
+            }
+        }
+    }
+    widths
+}
+
+/// Estimated width of `text` in cell pixels, using the widest line.
+fn text_pixel_width(text: &str) -> f32 {
+    let widest = text
+        .lines()
+        .map(|line| {
+            line.chars()
+                .map(|ch| if ch.is_ascii() { 1.0 } else { 2.0 })
+                .sum::<f32>()
+                * CHARACTER_WIDTH
+        })
+        .fold(0.0_f32, f32::max);
+    (widest + CELL_HORIZONTAL_PADDING).max(MIN_COLUMN_WIDTH)
+}
+
 #[derive(Clone)]
 enum RowLayout {
     Uniform {
@@ -370,9 +435,7 @@ enum RowLayout {
 
 impl SheetLayout {
     fn new(sheet: &SheetData) -> Self {
-        let column_widths = (0..sheet.col_count())
-            .map(|col_ix| sheet.column_width(col_ix))
-            .collect::<Vec<_>>();
+        let column_widths = content_column_widths(sheet);
         let rows = RowLayout::new(sheet.row_layout());
         let sheet_width = column_widths.iter().sum();
 
@@ -385,6 +448,26 @@ impl SheetLayout {
             pinned_columns: sheet.freeze().columns.min(sheet.col_count()),
             merges: sheet.merges().clone(),
         }
+    }
+
+    /// Stretches the columns so the grid spans `available` pixels.
+    ///
+    /// Small sheets should fill the window instead of leaving a blank strip to
+    /// the right of the last column; when the content is wider than the window
+    /// the widths are left alone and the horizontal scrollbar takes over.
+    fn fill_viewport_width(&mut self, available: f32) {
+        if self.column_widths.is_empty() || self.sheet_width <= 0.0 {
+            return;
+        }
+        let extra = available - self.sheet_width;
+        if extra <= 0.5 {
+            return;
+        }
+        let share = extra / self.column_widths.len() as f32;
+        for width in &mut self.column_widths {
+            *width += share;
+        }
+        self.sheet_width = available;
     }
 
     /// The merge region anchored at `(row, col)`, if `(row, col)` is an anchor.
@@ -886,6 +969,8 @@ impl SpreadsheetViewer {
             layouts,
             load_started: Some(load_started),
             search: None,
+            notice_visible: settings::global().preview_notice(),
+            rendered_layout: None,
         }
     }
 
@@ -899,6 +984,15 @@ impl SpreadsheetViewer {
 
     fn active_layout_mut(&mut self) -> &mut SheetLayout {
         &mut self.layouts[self.active_sheet]
+    }
+
+    /// The layout as last rendered, which is stretched to the window width when
+    /// the sheet is narrower than the viewport. Pointer positions map to columns
+    /// through these widths, not the unstretched stored ones.
+    fn interaction_layout(&self) -> &SheetLayout {
+        self.rendered_layout
+            .as_ref()
+            .unwrap_or_else(|| self.active_layout())
     }
 
     fn copy_selection(&mut self, _: &CopySelection, _: &mut Window, cx: &mut Context<'_, Self>) {
@@ -1475,15 +1569,17 @@ impl SpreadsheetViewer {
 
         match freeze_drag {
             FreezeDrag::Columns { axis_origin_x } => {
-                let target = freeze_target_column(
-                    self.active_layout(),
-                    f32::from(position.x - axis_origin_x),
-                );
+                let target = {
+                    let layout = self.interaction_layout();
+                    freeze_target_column(layout, f32::from(position.x - axis_origin_x))
+                };
                 self.active_layout_mut().set_pinned_columns(target)
             }
             FreezeDrag::Rows { axis_origin_y } => {
-                let target =
-                    freeze_target_row(self.active_layout(), f32::from(position.y - axis_origin_y));
+                let target = {
+                    let layout = self.interaction_layout();
+                    freeze_target_row(layout, f32::from(position.y - axis_origin_y))
+                };
                 if self.active_layout_mut().set_pinned_rows(target) {
                     self.vertical_offset = 0.0;
                     true
@@ -1563,12 +1659,17 @@ impl Render for SpreadsheetViewer {
         let sheet_ix = self.active_sheet;
         let selection = self.selection;
         let selection_view = SelectionView::new(self.selection, &self.extra_ranges);
-        let layout = self.active_layout().clone();
+        let mut layout = self.active_layout().clone();
         let formula_height = formula_bar_height_for_sheet(workbook.sheet(sheet_ix), selection);
+        let notice_height = if self.notice_visible {
+            NOTICE_BAR_HEIGHT
+        } else {
+            0.0
+        };
         let window_size = window.bounds().size;
         let scrollbars = scrollbar_visibility_for_window_size(
             &layout,
-            formula_height,
+            formula_height + notice_height,
             f32::from(window_size.width),
             f32::from(window_size.height),
         );
@@ -1586,9 +1687,14 @@ impl Render for SpreadsheetViewer {
                 0.0
             })
         .max(0.0);
+        // Stretch a sheet that is narrower than the window so the grid spans the
+        // whole content area; wider sheets keep their widths and scroll.
+        layout.fill_viewport_width(body_width);
+        self.rendered_layout = Some(layout.clone());
         let scrollable_column_viewport_width = (body_width - layout.pinned_column_width()).max(0.0);
         let body_height = (f32::from(window_size.height)
             - TITLE_BAR_HEIGHT
+            - notice_height
             - formula_height
             - HEADER_HEIGHT
             - FOOTER_HEIGHT
@@ -1683,6 +1789,9 @@ impl Render for SpreadsheetViewer {
                 }
             })
             .child(title_bar(workbook.as_ref(), sheet_ix))
+            .when(self.notice_visible, |element| {
+                element.child(preview_notice_bar(lang.strings(), &cx.entity()))
+            })
             .children(
                 self.search
                     .as_ref()
@@ -1819,6 +1928,11 @@ fn scrollbar_visibility_for_window_size(
 }
 
 fn title_bar(workbook: &WorkbookData, sheet_ix: usize) -> Div {
+    let settings = settings::global();
+    let preview_hint = settings
+        .preview_notice()
+        .then(|| settings.strings().preview_hint);
+
     div()
         .h(px(TITLE_BAR_HEIGHT))
         .flex_none()
@@ -1857,8 +1971,81 @@ fn title_bar(workbook: &WorkbookData, sheet_ix: usize) -> Div {
                 .child(div().text_color(rgb(FORMULA_FALLBACK_TEXT)).child("/"))
                 .child(workbook.sheet_name(sheet_ix).to_owned()),
         )
+        .when_some(preview_hint, |title_bar, hint| {
+            title_bar.child(
+                div()
+                    .flex_none()
+                    .mr(px(8.0))
+                    .px(px(8.0))
+                    .h(px(20.0))
+                    .flex()
+                    .items_center()
+                    .rounded_md()
+                    .bg(rgb(NOTICE_BG))
+                    .text_color(rgb(NOTICE_TEXT))
+                    .text_size(px(11.0))
+                    .child(hint),
+            )
+        })
         .child(settings_button())
         .child(ui::window_controls(false))
+}
+
+/// Banner under the title bar reminding that Spread only previews workbooks.
+fn preview_notice_bar(
+    strings: &'static crate::i18n::Strings,
+    entity: &Entity<SpreadsheetViewer>,
+) -> impl IntoElement {
+    let dismiss_entity = entity.clone();
+    div()
+        .id("preview-notice")
+        .h(px(NOTICE_BAR_HEIGHT))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px(px(12.0))
+        .bg(rgb(NOTICE_BG))
+        .border_b_1()
+        .border_color(rgb(NOTICE_BORDER))
+        .text_color(rgb(NOTICE_TEXT))
+        .text_size(px(12.0))
+        .child(div().flex_none().child("ℹ"))
+        .child(
+            div()
+                .flex_1()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(strings.preview_notice),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(11.0))
+                .text_color(rgb(FORMULA_FALLBACK_TEXT))
+                .child(strings.preview_notice_disable_hint),
+        )
+        .child(
+            div()
+                .id("preview-notice-dismiss")
+                .flex_none()
+                .px(px(10.0))
+                .h(px(22.0))
+                .flex()
+                .items_center()
+                .rounded_md()
+                .bg(rgb(NOTICE_BUTTON_BG))
+                .text_color(rgb(0xff_ff_ff))
+                .cursor_pointer()
+                .hover(|button| button.bg(rgb(0x18_64_c9)))
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    dismiss_entity.update(cx, |viewer, cx| {
+                        viewer.notice_visible = false;
+                        cx.notify();
+                    });
+                })
+                .child(strings.preview_notice_dismiss),
+        )
 }
 
 /// Gear button in the title bar; opens the settings window.
@@ -4957,6 +5144,62 @@ mod tests {
 
     fn fixed_view_height() -> f32 {
         TITLE_BAR_HEIGHT + FORMULA_BAR_HEIGHT + HEADER_HEIGHT + FOOTER_HEIGHT
+    }
+
+    #[test]
+    fn small_sheets_stretch_to_fill_the_window() {
+        let mut layout = layout_with_columns(vec![100.0, 100.0, 100.0]);
+
+        layout.fill_viewport_width(600.0);
+
+        assert_float_eq(layout.sheet_width, 600.0);
+        assert_float_eq(layout.column_width(0), 200.0);
+        assert_float_eq(layout.column_width(2), 200.0);
+        assert!(
+            !scrollbar_visibility_for_window_size(
+                &layout,
+                FORMULA_BAR_HEIGHT,
+                layout.row_header_width + 600.0,
+                900.0,
+            )
+            .horizontal
+        );
+    }
+
+    #[test]
+    fn wide_sheets_keep_their_widths_and_scroll() {
+        let mut layout = layout_with_columns(vec![300.0, 300.0, 300.0]);
+
+        layout.fill_viewport_width(600.0);
+
+        assert_float_eq(layout.sheet_width, 900.0);
+        assert_float_eq(layout.column_width(0), 300.0);
+        assert!(
+            scrollbar_visibility_for_window_size(
+                &layout,
+                FORMULA_BAR_HEIGHT,
+                layout.row_header_width + 600.0,
+                900.0,
+            )
+            .horizontal
+        );
+    }
+
+    #[test]
+    fn text_width_counts_wide_characters_twice() {
+        assert_float_eq(
+            text_pixel_width("abc"),
+            3.0 * CHARACTER_WIDTH + CELL_HORIZONTAL_PADDING,
+        );
+        assert_float_eq(
+            text_pixel_width("产品名称"),
+            4.0 * 2.0 * CHARACTER_WIDTH + CELL_HORIZONTAL_PADDING,
+        );
+        assert_float_eq(
+            text_pixel_width("line 1\nlonger line 2"),
+            13.0 * CHARACTER_WIDTH + CELL_HORIZONTAL_PADDING,
+        );
+        assert_float_eq(text_pixel_width(""), MIN_COLUMN_WIDTH);
     }
 
     fn assert_float_eq(left: f32, right: f32) {

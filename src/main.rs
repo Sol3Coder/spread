@@ -540,11 +540,19 @@ fn open_loaded_workbook_window(
     cx: &mut App,
 ) -> Result<()> {
     let title = format!("spread - {}", workbook.display_name());
+    // Spreadsheets want the whole screen: open maximized on Windows, keeping
+    // `window_bounds` as the size to restore to. macOS keeps the previous
+    // windowed default so the Dock/Spaces behaviour does not change.
     let bounds = window_bounds(cx, WINDOW_WIDTH, WINDOW_HEIGHT);
+    let window_bounds = if cfg!(target_os = "windows") {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    };
 
     cx.open_window(
         WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(window_bounds),
             window_min_size: Some(MIN_WINDOW_SIZE),
             is_resizable: true,
             is_minimizable: true,

@@ -9,7 +9,7 @@ This is a small Rust GPUI spreadsheet viewer.
 - `src/view.rs` renders the spreadsheet with GPUI, including headers, cells, scrolling, and scrollbars.
 - `src/i18n.rs` holds the English and Chinese UI strings and language detection; add new user-facing text there instead of hard-coding it.
 - `src/settings.rs` loads/saves `%APPDATA%\Spread\settings.json` (Windows) and resolves the interface language.
-- `src/settings_window.rs` renders the settings window (language, Windows `.xlsx` association).
+- `src/settings_window.rs` renders the settings window (language, preview-notice toggle, Windows `.xlsx` association).
 - `src/system.rs` wraps everything GPUI does not cover on Windows: UI locale, `HKEY_CURRENT_USER` file association registration, maximize/restore, console re-attach.
 - `src/ui.rs` draws the frameless window chrome (minimize/maximize/close, drag area).
 - `src/test_support.rs` provides a writable scratch directory for tests, falling back to `target/test-scratch` when `%TEMP%` is locked down.
@@ -62,6 +62,8 @@ Finder integration depends on `packaging/macos/Info.plist`. When adding support 
 ## Windows Notes
 
 The binary links as a GUI executable (`windows_subsystem = "windows"`) so that opening a workbook never flashes a console; `system::attach_parent_console()` re-attaches a terminal for the CLI modes. Frameless windows draw their own caption buttons in `src/ui.rs`, which call `Window` APIs directly and stop event propagation. User-facing text belongs in `src/i18n.rs` (both languages); GPUI's windows use `src/settings_window.rs` for preferences. Registry work stays under `HKEY_CURRENT_USER` in `src/system.rs` so it never needs elevation.
+
+Workbook windows open maximized and the layout stretches to the window: `SheetLayout::fill_viewport_width` widens columns evenly when the sheet is narrower than the viewport, and `content_column_widths` measures CSV/Parquet columns from the first rows (XLSX keeps its own widths). The rendered layout is cached in `SpreadsheetViewer::rendered_layout` because pointer-to-column mapping during freeze drags must use the stretched widths. The "preview only" banner is controlled by `settings.preview_notice`; its height must be subtracted in `render` and passed to `scrollbar_visibility_for_window_size`.
 
 `[profile.dev] debug = 0` is deliberate: MSVC 14.51 fails to record `/Z7` commands for some C sources (`cl: D8050`), which breaks `cargo test`/`cargo clippy` on Windows.
 

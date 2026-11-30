@@ -65,7 +65,9 @@ pub(crate) fn open(cx: &mut App) -> anyhow::Result<()> {
 /// heavily scaled screens.
 fn settings_bounds(cx: &App) -> Bounds<gpui::Pixels> {
     const WIDTH: f32 = 560.0;
-    const HEIGHT: f32 = 560.0;
+    // Tall enough for the language, preview-notice and Windows-integration
+    // sections plus the close button, even at 100% scaling.
+    const HEIGHT: f32 = 720.0;
 
     let Some(display) = cx.primary_display() else {
         return Bounds::centered(None, gpui::size(px(WIDTH), px(HEIGHT)), cx);
@@ -95,6 +97,16 @@ impl SettingsWindow {
             eprintln!("failed to save settings: {error:#}");
         }
         // Languages are read during render, so every open window has to redraw.
+        cx.refresh_windows();
+    }
+
+    fn toggle_preview_notice(&mut self, cx: &mut Context<'_, Self>) {
+        let enabled = !self.settings.preview_notice();
+        if let Err(error) = self.settings.set_preview_notice(enabled) {
+            eprintln!("failed to save settings: {error:#}");
+        }
+        // Document windows read the flag on open, but redraw so a reopened one
+        // never shows a stale banner.
         cx.refresh_windows();
     }
 
@@ -167,6 +179,29 @@ impl Render for SettingsWindow {
                             })),
                     )
                     .child(muted(strings.settings_language_hint))
+                    .child(divider())
+                    .child(section_title(strings.settings_preview_section))
+                    .child(
+                        div()
+                            .id("preview-notice-toggle")
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_4()
+                            .p(px(12.0))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|row| row.bg(rgb(ROW_HOVER_BG)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|view: &mut Self, _, _, cx| {
+                                    view.toggle_preview_notice(cx);
+                                }),
+                            )
+                            .child(strings.settings_preview_notice)
+                            .child(toggle(self.settings.preview_notice())),
+                    )
+                    .child(muted(strings.settings_preview_notice_hint))
                     .child(divider())
                     .child(section_title(strings.settings_windows))
                     .child(self.windows_section(strings, associated, cx))

@@ -7,20 +7,30 @@
 //! - macOS: `~/Library/Application Support/Spread/settings.json`
 //! - other: `$XDG_CONFIG_HOME/spread/settings.json`
 
-use std::{cell::RefCell, fs, path::PathBuf, rc::Rc};
-
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
+use std::{cell::RefCell, fs, path::PathBuf, rc::Rc};
 
 use crate::i18n::Lang;
 
 /// On-disk representation. Kept separate from the resolved state so adding a
 /// preference stays backwards compatible with existing files.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 struct StoredSettings {
     /// `None` means "follow the system locale".
     language: Option<Lang>,
+    /// Whether opening a workbook shows the "preview only" banner.
+    preview_notice: bool,
+}
+
+impl Default for StoredSettings {
+    fn default() -> Self {
+        Self {
+            language: None,
+            preview_notice: true,
+        }
+    }
 }
 
 struct Settings {
@@ -84,6 +94,17 @@ impl SettingsHandle {
         self.language().strings()
     }
 
+    /// Whether opening a workbook shows the "preview only" banner.
+    pub fn preview_notice(&self) -> bool {
+        self.0.borrow().stored.preview_notice
+    }
+
+    /// Applies and persists whether the preview banner is shown.
+    pub fn set_preview_notice(&self, enabled: bool) -> Result<()> {
+        self.0.borrow_mut().stored.preview_notice = enabled;
+        self.save()
+    }
+
     /// Applies and persists a language preference.
     pub fn set_language(&self, preference: Option<Lang>) -> Result<()> {
         {
@@ -98,13 +119,29 @@ impl SettingsHandle {
         let Some(path) = settings_path() else {
             return Ok(());
         };
+        self.save_to(&path)
+    }
+
+    fn save_to(&self, path: &PathBuf) -> Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
         }
         let stored = self.0.borrow().stored.clone();
         let json = serde_json::to_string_pretty(&stored)?;
-        fs::write(&path, json).with_context(|| format!("writing {}", path.display()))?;
+        fs::write(path, json).with_context(|| format!("writing {}", path.display()))?;
         Ok(())
+    }
+
+    /// Builds a handle without touching the user's real settings file.
+    #[cfg(test)]
+    fn for_test(language: Option<Lang>, preview_notice: bool) -> Self {
+        Self(Rc::new(RefCell::new(Settings {
+            stored: StoredSettings {
+                language,
+                preview_notice,
+            },
+            language: language.unwrap_or(Lang::En),
+        })))
     }
 }
 
@@ -140,6 +177,7 @@ mod tests {
     fn stored_settings_are_backwards_compatible() {
         let settings: StoredSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(settings.language, None);
+        assert!(settings.preview_notice, "older files keep the banner on");
 
         let settings: StoredSettings = serde_json::from_str(r#"{"language":"zh"}"#).unwrap();
         assert_eq!(settings.language, Some(Lang::Zh));
@@ -147,15 +185,34 @@ mod tests {
         let settings: StoredSettings =
             serde_json::from_str(r#"{"language":"en","unknown":1}"#).unwrap();
         assert_eq!(settings.language, Some(Lang::En));
+
+        let settings: StoredSettings = serde_json::from_str(r#"{"preview_notice":false}"#).unwrap();
+        assert!(!settings.preview_notice);
     }
 
     #[test]
-    fn serializes_language_codes() {
+    fn serializes_language_codes_and_notice_flag() {
         let json = serde_json::to_string(&StoredSettings {
             language: Some(Lang::Zh),
+            preview_notice: false,
         })
         .unwrap();
-        assert_eq!(json, r#"{"language":"zh"}"#);
+        assert_eq!(json, r#"{"language":"zh","preview_notice":false}"#);
+    }
+
+    #[test]
+    fn saves_a_file_that_loads_back() {
+        let path = crate::test_support::scratch_path("settings.json");
+        let handle = SettingsHandle::for_test(Some(Lang::Zh), false);
+
+        handle.save_to(&path).unwrap();
+
+        let stored: StoredSettings =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(stored.language, Some(Lang::Zh));
+        assert!(!stored.preview_notice);
+
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
