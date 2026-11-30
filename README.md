@@ -63,6 +63,38 @@ xcrun metal --version                          # verify the toolchain is reachab
 cargo clean && make install-macos
 ```
 
+### Windows build requirements
+
+`gpui` compiles its DirectX shaders at build time with the DirectX shader compiler (`fxc.exe`) from the Windows 10/11 SDK, and the binary is linked with the MSVC toolchain.
+
+1. Install the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the "Desktop development with C++" workload (MSVC linker + Windows SDK).
+2. Make `fxc.exe` discoverable. It ships with the Windows SDK under `C:\Program Files (x86)\Windows Kits\10\bin\<version>\x64\`; either add that directory to `PATH`, or point `GPUI_FXC_PATH` at the executable.
+3. Build the release binary:
+
+```powershell
+./scripts/build-windows.ps1
+```
+
+The script locates `fxc.exe`, exports `GPUI_FXC_PATH`, runs `cargo build --release --locked`, and prints the path of the resulting `spread.exe` (`target\release\spread.exe` by default). Plain `cargo build --release` works too once `fxc.exe` is on `PATH` or `GPUI_FXC_PATH` is set.
+
+The Windows build embeds the Spread icon and version metadata, so Explorer and the taskbar show the app icon, and it links as a GUI executable so opening a workbook never flashes a console window. Keyboard shortcuts use Ctrl where macOS uses Cmd: `Ctrl+C` copies the selection, `Ctrl+F` finds, `Ctrl+O` opens a file, `Ctrl+,` opens settings.
+
+### Windows integration
+
+When Spread is the active window it draws its own title bar with minimize, maximize/restore (double-click the title bar) and close buttons, sized for the current DPI. Windows sizes the initial window to 90% of the primary display, so 150%-scaled laptops still get a window that fits, and sets a minimum window size so the grid stays usable.
+
+The **Settings** window (gear button in the title bar, the "Settings" link on the splash screen, `Ctrl+,`, or the Spread/File menu) contains:
+
+- **Language**: follow the system locale, or force English / 中文（简体）. The choice is stored in `%APPDATA%\Spread\settings.json` and applied to every open window immediately. Chinese switches the UI font to Microsoft YaHei UI so Han glyphs render correctly.
+- **Open .xlsx files with Spread**: registers Spread as the `.xlsx` handler for the current user (`HKEY_CURRENT_USER\Software\Classes`, no elevation needed) so double-clicking a workbook opens it in Spread, and adds Spread to the Windows "Default apps" list. The same registration is available from the CLI:
+
+```powershell
+spread --associate-xlsx     # register the .xlsx association
+spread --unassociate-xlsx   # remove it again
+```
+
+Windows may keep a previous per-extension choice; the **Open Windows default apps** button in the settings window opens the page where the user can confirm Spread. Some security products block registry writes from unsigned binaries, in which case the settings window shows the error and the same page is the fallback.
+
 ## Usage
 
 Then open a file with:
@@ -92,6 +124,8 @@ spread --sheet 2 --display json path/to/file.xlsx
 spread --sheet 2 --display xml path/to/file.xlsx
 spread --sheet 2 --display table path/to/file.xlsx
 spread --display audit path/to/file.xlsx
+spread --associate-xlsx
+spread --unassociate-xlsx
 ```
 
 `--sheet` accepts a sheet name or 1-based sheet index. `--display` can be `gui`, `json`, `xml`, `table`, or `audit`.

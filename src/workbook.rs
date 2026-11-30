@@ -2531,11 +2531,9 @@ mod tests {
     use calamine::Data;
     use parquet::{arrow::ArrowWriter, file::properties::WriterProperties};
     use std::{
-        env,
         fs::{self, File},
         io::Write as _,
         sync::Arc,
-        time::SystemTime,
     };
     use zip::{ZipWriter, write::SimpleFileOptions};
 
@@ -3450,11 +3448,7 @@ mod tests {
     }
 
     fn temp_file(name: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        env::temp_dir().join(format!("{nanos}-{name}"))
+        crate::test_support::scratch_path(name)
     }
 
     fn write_metadata_xlsx(path: &Path, styles_xml: &str, sheet_xml: &str) {
@@ -3495,7 +3489,7 @@ mod tests {
         )
         .unwrap();
         let props = WriterProperties::builder()
-            .set_max_row_group_size(2)
+            .set_max_row_group_row_count(Some(2))
             .build();
         let file = File::create(path).unwrap();
         let mut writer = ArrowWriter::try_new(file, schema, Some(props)).unwrap();

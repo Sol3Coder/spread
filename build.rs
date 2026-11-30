@@ -8,7 +8,12 @@ fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed={INFO_PLIST}");
 
     let version = env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION is set by Cargo");
-    update_info_plist(Path::new(INFO_PLIST), &version)
+    update_info_plist(Path::new(INFO_PLIST), &version)?;
+
+    #[cfg(windows)]
+    embed_windows_resources(&version);
+
+    Ok(())
 }
 
 fn update_info_plist(path: &Path, version: &str) -> io::Result<()> {
@@ -44,4 +49,75 @@ fn update_plist_versions(plist: &str, version: &str) -> String {
     }
 
     updated
+}
+
+/// Embeds the Spread icon and a version resource into `spread.exe`, so Explorer
+/// and the taskbar show the app icon and file properties instead of the generic
+/// Rust binary defaults.
+#[cfg(windows)]
+fn embed_windows_resources(version: &str) {
+    const ICON: &str = "packaging/windows/Spread.ico";
+    const DESCRIPTION: &str = "Spreadsheet and table viewer";
+
+    println!("cargo:rerun-if-changed={ICON}");
+
+    let manifest_dir = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by Cargo");
+    let out_dir = env::var("OUT_DIR").expect("OUT_DIR is set by Cargo");
+    let icon = Path::new(&manifest_dir).join(ICON);
+    let icon = icon.display().to_string().replace('\\', "/");
+    let (major, minor, patch) = version_numbers(version);
+
+    // rc.exe resolves the icon relative to its own directory reliably only for
+    // absolute paths, and keeping the script in OUT_DIR avoids committing a
+    // resource file that has to repeat the crate version.
+    let script = format!(
+        r#"1 ICON "{icon}"
+
+1 VERSIONINFO
+FILEVERSION {major},{minor},{patch},0
+PRODUCTVERSION {major},{minor},{patch},0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "FileDescription", "{DESCRIPTION}"
+            VALUE "FileVersion", "{version}"
+            VALUE "ProductName", "Spread"
+            VALUE "ProductVersion", "{version}"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+"#
+    );
+    let script_path = Path::new(&out_dir).join("spread.rc");
+    fs::write(&script_path, script).expect("failed to write the generated Windows resource script");
+
+    embed_resource::compile(&script_path, embed_resource::NONE)
+        .manifest_optional()
+        .expect("failed to compile the Windows resource script");
+}
+
+#[cfg(windows)]
+fn version_numbers(version: &str) -> (u16, u16, u16) {
+    let parse = |part: &str| {
+        part.trim_end_matches(|c: char| !c.is_ascii_digit())
+            .parse::<u16>()
+            .unwrap_or(0)
+    };
+    let mut parts = version.split('.').map(parse);
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
 }

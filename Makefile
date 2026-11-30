@@ -36,6 +36,10 @@ macos-app: .cargo ## Build and install Spread.app for Finder integration
 	@echo "Registering Spread.app with macOS Launch Services"
 	"$(LSREGISTER)" -f "$(APP_DIR)"
 
+.PHONY: windows-release
+windows-release: .cargo ## Build the Windows release binary (needs the Windows SDK fxc.exe)
+	pwsh -NoProfile -File scripts/build-windows.ps1
+
 .PHONY: format
 format: .cargo ## Format Rust code with rustfmt
 	cargo fmt --all

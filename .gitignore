@@ -4,3 +4,6 @@ target/
 /scratch/
 /TODO.md
 .DS_Store
+
+/*.obj
+/tmp-probe/

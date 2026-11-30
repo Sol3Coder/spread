@@ -365,11 +365,7 @@ impl CsvCellKind {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs,
-        path::PathBuf,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::{fs, path::PathBuf};
 
     use super::*;
 
@@ -444,10 +440,6 @@ mod tests {
     }
 
     fn temp_csv_path(name: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system clock should be after UNIX epoch")
-            .as_nanos();
-        std::env::temp_dir().join(format!("spread-{name}-{}-{nanos}.csv", std::process::id()))
+        crate::test_support::scratch_path(&format!("spread-{name}.csv"))
     }
 }

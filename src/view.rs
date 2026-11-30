@@ -8,13 +8,16 @@ use std::{
 
 use gpui::{
     AnyElement, App, Bounds, Context, CursorStyle, Div, Entity, FocusHandle, Focusable, FontWeight,
-    IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    IntoElement, KeyBinding, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, Render, ScrollHandle, Stateful, TextRun, Window, actions, canvas,
     div, font, point, prelude::*, px, rgb,
 };
 
 use crate::{
     CloseFile,
+    i18n::SummaryMetricKey,
+    settings,
+    ui::{self, TITLE_BAR_BG, TITLE_BAR_BORDER, TITLE_BAR_HEIGHT, TITLE_TEXT},
     workbook::{
         CellBorders, CellCoord, CellData, CellDisplayFormat, CellRange, CellRawValue,
         SearchDirection, SelectionEdgeSides, SheetData, SheetMerges, SheetRowLayout, WorkbookData,
@@ -34,7 +37,6 @@ const HEADER_TEXT: u32 = 0x3c_40_43;
 const SHEET_BG: u32 = 0xfa_fa_fa;
 const CELL_BG: u32 = 0xff_ff_ff;
 const CELL_TEXT: u32 = 0x20_21_24;
-const TITLE_BAR_BG: u32 = 0xf3_f4_f7;
 const FORMULA_FALLBACK_TEXT: u32 = 0x5f_63_68;
 const SELECTED_CELL_BG: u32 = 0xe8_f0_fe;
 const ACTIVE_TAB_BG: u32 = 0xff_ff_ff;
@@ -45,7 +47,6 @@ const SELECTION_BORDER: u32 = 0x1a_73_e8;
 /// (matching Sheets) instead of being replaced by a flat color.
 const SELECTION_TINT_WEIGHT: u32 = 33;
 const SELECTION_INNER_BORDER: u32 = 0xa8_c7_fa;
-const TITLE_BAR_HEIGHT: f32 = 40.0;
 const FORMULA_BAR_HEIGHT: f32 = 36.0;
 const FORMULA_BAR_LINE_HEIGHT: f32 = 17.0;
 const FORMULA_BAR_VERTICAL_PADDING: f32 = 12.0;
@@ -98,8 +99,8 @@ actions!(
 /// lives next to the view code that handles the actions.
 pub(crate) fn bind_viewer_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("cmd-c", CopySelection, Some("SpreadsheetViewer")),
-        KeyBinding::new("cmd-f", OpenSearch, Some("SpreadsheetViewer")),
+        KeyBinding::new("secondary-c", CopySelection, Some("SpreadsheetViewer")),
+        KeyBinding::new("secondary-f", OpenSearch, Some("SpreadsheetViewer")),
         KeyBinding::new("up", MoveUp, Some("SpreadsheetViewer")),
         KeyBinding::new("down", MoveDown, Some("SpreadsheetViewer")),
         KeyBinding::new("left", MoveLeft, Some("SpreadsheetViewer")),
@@ -109,6 +110,13 @@ pub(crate) fn bind_viewer_keys(cx: &mut App) {
         KeyBinding::new("shift-left", ExtendLeft, Some("SpreadsheetViewer")),
         KeyBinding::new("shift-right", ExtendRight, Some("SpreadsheetViewer")),
     ]);
+}
+
+/// Whether the "command" modifier of the host platform is held: Cmd on macOS,
+/// Ctrl on Windows and Linux. This matches the `secondary` keystroke prefix
+/// used above, so click handling and key bindings agree on every platform.
+fn secondary_modifier(modifiers: Modifiers) -> bool {
+    modifiers.platform || (!cfg!(target_os = "macos") && modifiers.control)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -277,12 +285,13 @@ enum SummaryMetric {
 impl SummaryMetric {
     const ALL: [Self; 4] = [Self::Sum, Self::Mean, Self::Min, Self::Max];
 
-    fn label(self) -> &'static str {
+    /// The i18n key, so the label can be rendered in the active UI language.
+    fn key(self) -> SummaryMetricKey {
         match self {
-            Self::Sum => "Sum",
-            Self::Mean => "Mean",
-            Self::Min => "Min",
-            Self::Max => "Max",
+            Self::Sum => SummaryMetricKey::Sum,
+            Self::Mean => SummaryMetricKey::Mean,
+            Self::Min => SummaryMetricKey::Min,
+            Self::Max => SummaryMetricKey::Max,
         }
     }
 }
@@ -1608,6 +1617,7 @@ impl Render for SpreadsheetViewer {
         }
         let entity = cx.entity();
         let focus_handle = self.focus_handle.clone();
+        let lang = settings::global().language();
 
         div()
             .id("spreadsheet-viewport")
@@ -1644,7 +1654,7 @@ impl Render for SpreadsheetViewer {
             .bg(rgb(SHEET_BG))
             .text_color(rgb(CELL_TEXT))
             .text_size(px(12.0))
-            .font_family("Arial")
+            .font_family(lang.ui_font_family())
             .flex()
             .flex_col()
             .on_mouse_down(MouseButton::Left, move |_, window, _| {
@@ -1814,22 +1824,31 @@ fn title_bar(workbook: &WorkbookData, sheet_ix: usize) -> Div {
         .flex_none()
         .flex()
         .items_center()
-        .pl(px(78.0))
-        .pr(px(12.0))
+        .pl(px(if cfg!(target_os = "windows") {
+            16.0
+        } else {
+            78.0
+        }))
         .bg(rgb(TITLE_BAR_BG))
         .border_b_1()
-        .border_color(rgb(GRID_COLOR))
-        .text_color(rgb(HEADER_TEXT))
-        .on_mouse_down(MouseButton::Left, |_, window, _| {
-            window.start_window_move();
-        })
+        .border_color(rgb(TITLE_BAR_BORDER))
+        .text_color(rgb(TITLE_TEXT))
         .child(
+            // Only the title area is a drag region: caption buttons and the
+            // settings button sit outside it so Windows hit-tests them as
+            // buttons rather than as the title bar.
             div()
+                .id("title-bar-drag")
+                .flex_1()
                 .flex()
                 .items_center()
                 .gap_2()
                 .overflow_hidden()
                 .whitespace_nowrap()
+                .window_control_area(gpui::WindowControlArea::Drag)
+                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                    window.start_window_move();
+                })
                 .child(
                     div()
                         .font_weight(FontWeight::BOLD)
@@ -1838,6 +1857,31 @@ fn title_bar(workbook: &WorkbookData, sheet_ix: usize) -> Div {
                 .child(div().text_color(rgb(FORMULA_FALLBACK_TEXT)).child("/"))
                 .child(workbook.sheet_name(sheet_ix).to_owned()),
         )
+        .child(settings_button())
+        .child(ui::window_controls(false))
+}
+
+/// Gear button in the title bar; opens the settings window.
+fn settings_button() -> impl IntoElement {
+    div()
+        .id("title-bar-settings")
+        .w(px(34.0))
+        .h(px(28.0))
+        .mr(px(4.0))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .text_size(px(13.0))
+        .cursor_pointer()
+        .hover(|button| button.bg(rgb(ui::CONTROL_HOVER_BG)))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            if let Err(error) = crate::settings_window::open(cx) {
+                eprintln!("{error:#}");
+            }
+        })
+        .child("⚙")
 }
 
 fn column_header_pane(
@@ -2468,10 +2512,11 @@ fn search_bar(
     entity: &Entity<SpreadsheetViewer>,
 ) -> Div {
     let query = state.query.clone();
+    let strings = settings::global().strings();
     let status_text = if state.in_flight {
-        "Searching…".to_owned()
+        strings.searching.to_owned()
     } else if state.no_results && !state.query.is_empty() {
-        "No results".to_owned()
+        strings.no_results.to_owned()
     } else {
         String::new()
     };
@@ -2649,9 +2694,9 @@ fn search_input_key_down(
     let key_char = event.keystroke.key_char.clone();
     let modifiers = event.keystroke.modifiers;
     let shift = modifiers.shift;
-    // `platform` is Cmd on macOS and the equivalent meta key elsewhere — the
-    // same modifier our key bindings target (e.g. cmd-c, cmd-f).
-    let select_all_chord = modifiers.platform && !modifiers.control && !modifiers.alt && key == "a";
+    // `secondary_modifier` is Cmd on macOS and Ctrl on Windows/Linux — the
+    // same modifier our key bindings target (e.g. secondary-c, secondary-f).
+    let select_all_chord = secondary_modifier(modifiers) && !modifiers.alt && key == "a";
 
     let mut should_close = false;
     entity.update(cx, |viewer, cx| {
@@ -3065,6 +3110,7 @@ fn sheet_tabs(viewer: &SpreadsheetViewer, entity: &Entity<SpreadsheetViewer>) ->
 }
 
 fn summary_box(viewer: &SpreadsheetViewer, entity: &Entity<SpreadsheetViewer>) -> Div {
+    let strings = settings::global().strings();
     let sheet = viewer.active_sheet();
     let ranges = viewer.all_selected_ranges();
     let summary = sheet.summary_for_ranges(&ranges);
@@ -3096,7 +3142,7 @@ fn summary_box(viewer: &SpreadsheetViewer, entity: &Entity<SpreadsheetViewer>) -
                     }))
                     .border_1()
                     .border_color(rgb(GRID_COLOR))
-                    .child(metric.label())
+                    .child(strings.summary_label(metric.key()))
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         option_entity.update(cx, |viewer, cx| {
                             viewer.summary_metric = metric;
@@ -3121,10 +3167,11 @@ fn summary_box(viewer: &SpreadsheetViewer, entity: &Entity<SpreadsheetViewer>) -
             .bg(rgb(CELL_BG))
             .border_1()
             .border_color(rgb(GRID_COLOR))
-            .child(format!("Count: {}", summary.selected_cells))
+            .child(strings.count(summary.selected_cells))
             .child(format!(
-                "{}: {}",
-                viewer.summary_metric.label(),
+                "{}{}{}",
+                strings.summary_label(viewer.summary_metric.key()),
+                strings.label_separator,
                 metric_value
             ))
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
@@ -3491,8 +3538,11 @@ fn merge_overlay_cell(
     element
         .on_mouse_down(MouseButton::Left, move |event, _, cx| {
             select_entity.update(cx, |viewer, cx| {
-                if viewer.select_cell(state.coord, event.modifiers.shift, event.modifiers.platform)
-                {
+                if viewer.select_cell(
+                    state.coord,
+                    event.modifiers.shift,
+                    secondary_modifier(event.modifiers),
+                ) {
                     cx.notify();
                 }
             });
@@ -3859,7 +3909,11 @@ fn column_header(
         )
         .on_mouse_down(MouseButton::Left, move |event, _, cx| {
             entity.update(cx, |viewer, cx| {
-                if viewer.select_col(col_ix, event.modifiers.shift, event.modifiers.platform) {
+                if viewer.select_col(
+                    col_ix,
+                    event.modifiers.shift,
+                    secondary_modifier(event.modifiers),
+                ) {
                     cx.notify();
                 }
             });
@@ -3964,7 +4018,11 @@ fn row_header(
         )
         .on_mouse_down(MouseButton::Left, move |event, _, cx| {
             entity.update(cx, |viewer, cx| {
-                if viewer.select_row(row_ix, event.modifiers.shift, event.modifiers.platform) {
+                if viewer.select_row(
+                    row_ix,
+                    event.modifiers.shift,
+                    secondary_modifier(event.modifiers),
+                ) {
                     cx.notify();
                 }
             });
@@ -4059,8 +4117,11 @@ fn cell(
     element
         .on_mouse_down(MouseButton::Left, move |event, _, cx| {
             entity.update(cx, |viewer, cx| {
-                if viewer.select_cell(state.coord, event.modifiers.shift, event.modifiers.platform)
-                {
+                if viewer.select_cell(
+                    state.coord,
+                    event.modifiers.shift,
+                    secondary_modifier(event.modifiers),
+                ) {
                     cx.notify();
                 }
             });
@@ -4655,6 +4716,20 @@ mod tests {
         assert_eq!(row_number_label(1_000), "1,000");
         assert_eq!(row_number_label(240_041), "240,041");
         assert_eq!(row_number_label(1_000_000), "1,000,000");
+    }
+
+    #[test]
+    fn secondary_modifier_follows_platform_command_key() {
+        assert!(!secondary_modifier(Modifiers::default()));
+        assert!(secondary_modifier(Modifiers {
+            platform: true,
+            ..Default::default()
+        }));
+        let control_only = Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        assert_eq!(secondary_modifier(control_only), !cfg!(target_os = "macos"));
     }
 
     #[test]

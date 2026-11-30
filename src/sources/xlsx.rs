@@ -253,89 +253,89 @@ fn read_styles(archive: &mut ZipArchive<File>) -> Result<Vec<XlsxStyle>> {
     loop {
         match reader.read_event()? {
             Event::Start(event) | Event::Empty(event)
-                if event.local_name().as_ref() == b"numFmt" =>
+                if event.local_name().as_ref() == "numFmt" =>
             {
                 if let (Some(id), Some(code)) = (
-                    attr_usize(&reader, &event, b"numFmtId")?,
-                    attr_string(&reader, &event, b"formatCode")?,
+                    attr_usize(&reader, &event, "numFmtId")?,
+                    attr_string(&reader, &event, "formatCode")?,
                 ) {
                     number_formats.insert(id, code);
                 }
             }
-            Event::Start(event) if event.local_name().as_ref() == b"cellXfs" => {
+            Event::Start(event) if event.local_name().as_ref() == "cellXfs" => {
                 in_cell_xfs = true;
             }
-            Event::End(event) if event.local_name().as_ref() == b"cellXfs" => {
+            Event::End(event) if event.local_name().as_ref() == "cellXfs" => {
                 in_cell_xfs = false;
             }
-            Event::Start(event) if event.local_name().as_ref() == b"fonts" => {
+            Event::Start(event) if event.local_name().as_ref() == "fonts" => {
                 in_fonts = true;
             }
-            Event::End(event) if event.local_name().as_ref() == b"fonts" => {
+            Event::End(event) if event.local_name().as_ref() == "fonts" => {
                 in_fonts = false;
             }
-            Event::Start(event) if in_fonts && event.local_name().as_ref() == b"font" => {
+            Event::Start(event) if in_fonts && event.local_name().as_ref() == "font" => {
                 in_font = true;
                 font = CellStyle::default();
             }
-            Event::End(event) if in_font && event.local_name().as_ref() == b"font" => {
+            Event::End(event) if in_font && event.local_name().as_ref() == "font" => {
                 in_font = false;
                 fonts.push(font.clone());
             }
             Event::Start(event) | Event::Empty(event)
-                if in_font && event.local_name().as_ref() == b"b" =>
+                if in_font && event.local_name().as_ref() == "b" =>
             {
                 font.bold = true;
             }
             Event::Start(event) | Event::Empty(event)
-                if in_font && event.local_name().as_ref() == b"color" =>
+                if in_font && event.local_name().as_ref() == "color" =>
             {
                 font.text_color = attr_rgb(&reader, &event)?;
             }
-            Event::Start(event) if event.local_name().as_ref() == b"fills" => {
+            Event::Start(event) if event.local_name().as_ref() == "fills" => {
                 in_fills = true;
             }
-            Event::End(event) if event.local_name().as_ref() == b"fills" => {
+            Event::End(event) if event.local_name().as_ref() == "fills" => {
                 in_fills = false;
             }
-            Event::Start(event) if in_fills && event.local_name().as_ref() == b"fill" => {
+            Event::Start(event) if in_fills && event.local_name().as_ref() == "fill" => {
                 in_fill = true;
                 in_solid_pattern_fill = false;
                 fill_color = None;
             }
-            Event::End(event) if in_fill && event.local_name().as_ref() == b"fill" => {
+            Event::End(event) if in_fill && event.local_name().as_ref() == "fill" => {
                 in_fill = false;
                 in_solid_pattern_fill = false;
                 fills.push(fill_color);
             }
-            Event::Start(event) if in_fill && event.local_name().as_ref() == b"patternFill" => {
+            Event::Start(event) if in_fill && event.local_name().as_ref() == "patternFill" => {
                 in_solid_pattern_fill =
-                    attr_string(&reader, &event, b"patternType")?.as_deref() == Some("solid");
+                    attr_string(&reader, &event, "patternType")?.as_deref() == Some("solid");
             }
-            Event::End(event) if in_fill && event.local_name().as_ref() == b"patternFill" => {
+            Event::End(event) if in_fill && event.local_name().as_ref() == "patternFill" => {
                 in_solid_pattern_fill = false;
             }
             Event::Start(event) | Event::Empty(event)
                 if in_solid_pattern_fill
-                    && event.local_name().as_ref() == b"fgColor"
+                    && event.local_name().as_ref() == "fgColor"
                     && fill_color.is_none() =>
             {
                 fill_color = attr_rgb(&reader, &event)?;
             }
-            Event::Start(event) if event.local_name().as_ref() == b"borders" => {
+            Event::Start(event) if event.local_name().as_ref() == "borders" => {
                 in_borders = true;
             }
-            Event::End(event) if event.local_name().as_ref() == b"borders" => {
+            Event::End(event) if event.local_name().as_ref() == "borders" => {
                 in_borders = false;
             }
-            Event::Empty(event) if in_borders && event.local_name().as_ref() == b"border" => {
+            Event::Empty(event) if in_borders && event.local_name().as_ref() == "border" => {
                 borders.push(CellBorders::default());
             }
-            Event::Start(event) if in_borders && event.local_name().as_ref() == b"border" => {
+            Event::Start(event) if in_borders && event.local_name().as_ref() == "border" => {
                 in_border = true;
                 current_border = CellBorders::default();
             }
-            Event::End(event) if in_border && event.local_name().as_ref() == b"border" => {
+            Event::End(event) if in_border && event.local_name().as_ref() == "border" => {
                 in_border = false;
                 current_side = None;
                 borders.push(current_border);
@@ -345,7 +345,7 @@ fn read_styles(archive: &mut ZipArchive<File>) -> Result<Vec<XlsxStyle>> {
             {
                 let side = border_side(event.local_name().as_ref()).expect("border side");
                 let has_border =
-                    attr_string(&reader, &event, b"style")?.is_some_and(|style| style != "none");
+                    attr_string(&reader, &event, "style")?.is_some_and(|style| style != "none");
                 if has_border {
                     set_border_side(&mut current_border, side, Some(DEFAULT_BORDER_COLOR));
                     current_side = Some(side);
@@ -360,7 +360,7 @@ fn read_styles(archive: &mut ZipArchive<File>) -> Result<Vec<XlsxStyle>> {
             }
             Event::Start(event) | Event::Empty(event)
                 if in_border
-                    && event.local_name().as_ref() == b"color"
+                    && event.local_name().as_ref() == "color"
                     && current_side.is_some() =>
             {
                 if let Some(rgb) = attr_rgb(&reader, &event)? {
@@ -368,7 +368,7 @@ fn read_styles(archive: &mut ZipArchive<File>) -> Result<Vec<XlsxStyle>> {
                     set_border_side(&mut current_border, side, Some(rgb));
                 }
             }
-            Event::Empty(event) if in_cell_xfs && event.local_name().as_ref() == b"xf" => {
+            Event::Empty(event) if in_cell_xfs && event.local_name().as_ref() == "xf" => {
                 styles.push(xlsx_style_from_xf(
                     &reader,
                     &event,
@@ -378,7 +378,7 @@ fn read_styles(archive: &mut ZipArchive<File>) -> Result<Vec<XlsxStyle>> {
                     &borders,
                 )?);
             }
-            Event::Start(event) if in_cell_xfs && event.local_name().as_ref() == b"xf" => {
+            Event::Start(event) if in_cell_xfs && event.local_name().as_ref() == "xf" => {
                 pending_xf = Some(xlsx_style_from_xf(
                     &reader,
                     &event,
@@ -389,15 +389,15 @@ fn read_styles(archive: &mut ZipArchive<File>) -> Result<Vec<XlsxStyle>> {
                 )?);
             }
             Event::Start(event) | Event::Empty(event)
-                if pending_xf.is_some() && event.local_name().as_ref() == b"alignment" =>
+                if pending_xf.is_some() && event.local_name().as_ref() == "alignment" =>
             {
                 if let Some(style) = pending_xf.as_mut()
-                    && attr_bool(&reader, &event, b"wrapText")?.unwrap_or(false)
+                    && attr_bool(&reader, &event, "wrapText")?.unwrap_or(false)
                 {
                     style.visual_style.wrap_text = true;
                 }
             }
-            Event::End(event) if pending_xf.is_some() && event.local_name().as_ref() == b"xf" => {
+            Event::End(event) if pending_xf.is_some() && event.local_name().as_ref() == "xf" => {
                 styles.push(pending_xf.take().expect("pending xf should exist"));
             }
             Event::Eof => break,
@@ -420,12 +420,12 @@ enum BorderSide {
     Left,
 }
 
-fn border_side(local_name: &[u8]) -> Option<BorderSide> {
+fn border_side(local_name: &str) -> Option<BorderSide> {
     match local_name {
-        b"top" => Some(BorderSide::Top),
-        b"right" => Some(BorderSide::Right),
-        b"bottom" => Some(BorderSide::Bottom),
-        b"left" => Some(BorderSide::Left),
+        "top" => Some(BorderSide::Top),
+        "right" => Some(BorderSide::Right),
+        "bottom" => Some(BorderSide::Bottom),
+        "left" => Some(BorderSide::Left),
         _ => None,
     }
 }
@@ -447,18 +447,18 @@ fn xlsx_style_from_xf(
     fills: &[Option<u32>],
     borders: &[CellBorders],
 ) -> Result<XlsxStyle> {
-    let display_format = attr_usize(reader, event, b"numFmtId")?
+    let display_format = attr_usize(reader, event, "numFmtId")?
         .and_then(|id| number_formats.get(&id))
         .and_then(|format_code| CellDisplayFormat::from_format_code(format_code));
-    let font_style = attr_usize(reader, event, b"fontId")?
+    let font_style = attr_usize(reader, event, "fontId")?
         .and_then(|id| fonts.get(id))
         .cloned()
         .unwrap_or_default();
-    let background_color = attr_usize(reader, event, b"fillId")?
+    let background_color = attr_usize(reader, event, "fillId")?
         .and_then(|id| fills.get(id))
         .copied()
         .flatten();
-    let cell_borders = attr_usize(reader, event, b"borderId")?
+    let cell_borders = attr_usize(reader, event, "borderId")?
         .and_then(|id| borders.get(id))
         .copied()
         .unwrap_or_default();
@@ -548,12 +548,10 @@ fn workbook_sheet_relationships(workbook_xml: &str) -> Result<Vec<(String, Strin
 
     loop {
         match reader.read_event()? {
-            Event::Start(event) | Event::Empty(event)
-                if event.local_name().as_ref() == b"sheet" =>
-            {
+            Event::Start(event) | Event::Empty(event) if event.local_name().as_ref() == "sheet" => {
                 if let (Some(name), Some(relationship_id)) = (
-                    attr_string(&reader, &event, b"name")?,
-                    attr_string(&reader, &event, b"id")?,
+                    attr_string(&reader, &event, "name")?,
+                    attr_string(&reader, &event, "id")?,
                 ) {
                     sheets.push((name, relationship_id));
                 }
@@ -572,11 +570,11 @@ fn relationships_by_id(rels_xml: &str) -> Result<HashMap<String, String>> {
     loop {
         match reader.read_event()? {
             Event::Start(event) | Event::Empty(event)
-                if event.local_name().as_ref() == b"Relationship" =>
+                if event.local_name().as_ref() == "Relationship" =>
             {
                 if let (Some(id), Some(target)) = (
-                    attr_string(&reader, &event, b"Id")?,
-                    attr_string(&reader, &event, b"Target")?,
+                    attr_string(&reader, &event, "Id")?,
+                    attr_string(&reader, &event, "Target")?,
                 ) {
                     relationships.insert(id, target);
                 }
@@ -612,29 +610,29 @@ fn read_sheet_metadata(
     loop {
         match reader.read_event()? {
             Event::Start(event) | Event::Empty(event)
-                if event.local_name().as_ref() == b"sheetFormatPr" =>
+                if event.local_name().as_ref() == "sheetFormatPr" =>
             {
-                if let Some(width) = attr_f32(&reader, &event, b"defaultColWidth")? {
+                if let Some(width) = attr_f32(&reader, &event, "defaultColWidth")? {
                     metadata.default_column_width = excel_column_width_to_px(width);
                 }
-                if let Some(height) = attr_f32(&reader, &event, b"defaultRowHeight")? {
+                if let Some(height) = attr_f32(&reader, &event, "defaultRowHeight")? {
                     metadata.default_row_height = points_to_px(height);
                 }
             }
             Event::Start(event) | Event::Empty(event)
-                if event.local_name().as_ref() == b"pane"
-                    && attr_string(&reader, &event, b"state")?.as_deref() == Some("frozen") =>
+                if event.local_name().as_ref() == "pane"
+                    && attr_string(&reader, &event, "state")?.as_deref() == Some("frozen") =>
             {
                 metadata.freeze = SheetFreeze {
-                    rows: attr_f32(&reader, &event, b"ySplit")?.map_or(0, frozen_split_to_count),
-                    columns: attr_f32(&reader, &event, b"xSplit")?.map_or(0, frozen_split_to_count),
+                    rows: attr_f32(&reader, &event, "ySplit")?.map_or(0, frozen_split_to_count),
+                    columns: attr_f32(&reader, &event, "xSplit")?.map_or(0, frozen_split_to_count),
                 };
             }
-            Event::Start(event) | Event::Empty(event) if event.local_name().as_ref() == b"col" => {
+            Event::Start(event) | Event::Empty(event) if event.local_name().as_ref() == "col" => {
                 if let (Some(min), Some(max), Some(width)) = (
-                    attr_usize(&reader, &event, b"min")?,
-                    attr_usize(&reader, &event, b"max")?,
-                    attr_f32(&reader, &event, b"width")?,
+                    attr_usize(&reader, &event, "min")?,
+                    attr_usize(&reader, &event, "max")?,
+                    attr_f32(&reader, &event, "width")?,
                 ) {
                     for col_ix in min.saturating_sub(1)..max {
                         set_vec_value(
@@ -645,10 +643,10 @@ fn read_sheet_metadata(
                     }
                 }
             }
-            Event::Start(event) | Event::Empty(event) if event.local_name().as_ref() == b"row" => {
+            Event::Start(event) | Event::Empty(event) if event.local_name().as_ref() == "row" => {
                 if let (Some(row_ix), Some(height)) = (
-                    attr_usize(&reader, &event, b"r")?,
-                    attr_f32(&reader, &event, b"ht")?,
+                    attr_usize(&reader, &event, "r")?,
+                    attr_f32(&reader, &event, "ht")?,
                 ) {
                     set_vec_value(
                         &mut metadata.row_heights,
@@ -657,10 +655,10 @@ fn read_sheet_metadata(
                     );
                 }
             }
-            Event::Start(event) | Event::Empty(event) if event.local_name().as_ref() == b"c" => {
+            Event::Start(event) | Event::Empty(event) if event.local_name().as_ref() == "c" => {
                 if let (Some(cell_ref), Some(style_ix)) = (
-                    attr_string(&reader, &event, b"r")?,
-                    attr_usize(&reader, &event, b"s")?,
+                    attr_string(&reader, &event, "r")?,
+                    attr_usize(&reader, &event, "s")?,
                 ) && let Some(style) = styles.get(style_ix)
                     && let Some((row_ix, col_ix)) = cell_ref_to_indices(&cell_ref)
                 {
@@ -674,9 +672,9 @@ fn read_sheet_metadata(
                 }
             }
             Event::Start(event) | Event::Empty(event)
-                if event.local_name().as_ref() == b"mergeCell" =>
+                if event.local_name().as_ref() == "mergeCell" =>
             {
-                if let Some(reference) = attr_string(&reader, &event, b"ref")?
+                if let Some(reference) = attr_string(&reader, &event, "ref")?
                     && let Some(range) = parse_merge_ref(&reference)
                 {
                     metadata.merges.push(range);
@@ -748,15 +746,15 @@ fn read_zip_text(archive: &mut ZipArchive<File>, path: &str) -> Result<Option<St
 }
 
 fn attr_string(
-    reader: &XmlReader<&[u8]>,
+    _reader: &XmlReader<&[u8]>,
     event: &quick_xml::events::BytesStart<'_>,
-    name: &[u8],
+    name: &str,
 ) -> Result<Option<String>> {
     for attr in event.attributes() {
         let attr = attr?;
         if attr.key.local_name().as_ref() == name {
             return Ok(Some(
-                attr.decode_and_unescape_value(reader.decoder())?
+                attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)?
                     .into_owned(),
             ));
         }
@@ -767,7 +765,7 @@ fn attr_string(
 fn attr_usize(
     reader: &XmlReader<&[u8]>,
     event: &quick_xml::events::BytesStart<'_>,
-    name: &[u8],
+    name: &str,
 ) -> Result<Option<usize>> {
     attr_string(reader, event, name)?
         .map(|value| {
@@ -781,7 +779,7 @@ fn attr_usize(
 fn attr_f32(
     reader: &XmlReader<&[u8]>,
     event: &quick_xml::events::BytesStart<'_>,
-    name: &[u8],
+    name: &str,
 ) -> Result<Option<f32>> {
     attr_string(reader, event, name)?
         .map(|value| {
@@ -795,7 +793,7 @@ fn attr_f32(
 fn attr_bool(
     reader: &XmlReader<&[u8]>,
     event: &quick_xml::events::BytesStart<'_>,
-    name: &[u8],
+    name: &str,
 ) -> Result<Option<bool>> {
     Ok(attr_string(reader, event, name)?
         .map(|value| matches!(value.as_str(), "1" | "true" | "TRUE")))
@@ -805,7 +803,7 @@ fn attr_rgb(
     reader: &XmlReader<&[u8]>,
     event: &quick_xml::events::BytesStart<'_>,
 ) -> Result<Option<u32>> {
-    let Some(rgb) = attr_string(reader, event, b"rgb")? else {
+    let Some(rgb) = attr_string(reader, event, "rgb")? else {
         return Ok(None);
     };
     Ok(parse_argb_color(&rgb))

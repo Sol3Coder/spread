@@ -1,3 +1,9 @@
+// A GUI binary: without this, launching Spread (including by double-clicking an
+// associated .xlsx file) opens a console window behind the viewer. Console
+// output is restored on demand by `system::attach_parent_console`, so the CLI
+// modes still print when run from a terminal.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::{
     cell::{Cell, RefCell},
     path::{Path, PathBuf},
@@ -11,7 +17,7 @@ use clap::{Parser, ValueEnum};
 use comfy_table::{ContentArrangement, Table, presets::UTF8_FULL};
 use gpui::{
     App, Application, AsyncApp, Bounds, Context, Div, FontWeight, Image, ImageFormat, IntoElement,
-    KeyBinding, Menu, MenuItem, MouseButton, PathPromptOptions, Render, SystemMenuType,
+    KeyBinding, Menu, MenuItem, MouseButton, PathPromptOptions, Render, Size, SystemMenuType,
     TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, img, point, prelude::*, px,
     rgb, size,
 };
@@ -21,11 +27,21 @@ use crate::{
     workbook::load_workbook,
 };
 
+mod i18n;
+mod settings;
+mod settings_window;
 mod sources;
+mod system;
+#[cfg(test)]
+mod test_support;
+mod ui;
 mod view;
 mod workbook;
 
-actions!(spread_app, [OpenDocument, CloseFile, QuitSpread]);
+actions!(
+    spread_app,
+    [OpenDocument, CloseFile, QuitSpread, OpenSettings]
+);
 
 const APP_NAME: &str = "Spread";
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -38,6 +54,12 @@ const SPLASH_ERROR_TEXT: u32 = 0xb3_26_1e;
 const SPLASH_BUTTON_BG: u32 = 0x1a_73_e8;
 const SPLASH_BUTTON_HOVER_BG: u32 = 0x18_64_c9;
 const SPLASH_BUTTON_TEXT: u32 = 0xff_ff_ff;
+/// Smallest useful window: the row header, a readable set of columns, and the
+/// title bar plus footer must still fit without overlapping.
+const MIN_WINDOW_SIZE: Size<gpui::Pixels> = Size {
+    width: px(480.0),
+    height: px(320.0),
+};
 #[cfg(target_os = "macos")]
 const APP_ICON_BYTES: &[u8] = include_bytes!("../packaging/macos/Spread.icns");
 static SPREAD_LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
@@ -48,6 +70,11 @@ static SPREAD_LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
 });
 
 fn main() {
+    // The binary is linked as a GUI app on Windows, so re-attach the parent's
+    // console before parsing arguments: `--display table` and friends must
+    // still print, while a double-click from Explorer attaches nothing.
+    system::attach_parent_console();
+
     let cli = Cli::parse();
     if let Err(error) = run(&cli) {
         eprintln!("{error:#}");
@@ -57,6 +84,18 @@ fn main() {
 
 fn run(cli: &Cli) -> Result<()> {
     validate_output_mode(cli)?;
+
+    if cli.associate_xlsx {
+        system::set_xlsx_association(true)?;
+        println!("registered Spread as the .xlsx handler for the current user");
+        return Ok(());
+    }
+
+    if cli.unassociate_xlsx {
+        system::set_xlsx_association(false)?;
+        println!("removed Spread's .xlsx association for the current user");
+        return Ok(());
+    }
 
     if cli.list_sheets {
         let workbook = Arc::new(load_workbook(required_path(cli)?)?);
@@ -104,6 +143,8 @@ fn run(cli: &Cli) -> Result<()> {
     if let Some(path) = initial_path.as_deref() {
         validate_workbook_extension(path)?;
     }
+    // Load the persisted preferences before any window renders.
+    let _settings = settings::init();
     let async_app: Rc<RefCell<Option<AsyncApp>>> = Rc::new(RefCell::new(None));
     let pending_urls = Rc::new(RefCell::new(Vec::new()));
     let splash_error = Rc::new(RefCell::new(None));
@@ -184,8 +225,9 @@ fn run(cli: &Cli) -> Result<()> {
         }
 
         bind_viewer_keys(cx);
-        cx.bind_keys([KeyBinding::new("cmd-o", OpenDocument, None)]);
-        cx.bind_keys([KeyBinding::new("cmd-q", CloseFile, None)]);
+        cx.bind_keys([KeyBinding::new("secondary-o", OpenDocument, None)]);
+        cx.bind_keys([KeyBinding::new("secondary-q", CloseFile, None)]);
+        cx.bind_keys([KeyBinding::new("secondary-,", OpenSettings, None)]);
         let open_dialog_show_splash_after_document_close =
             Rc::clone(&show_splash_after_document_close);
         let open_dialog_splash_error = Rc::clone(&splash_error);
@@ -201,23 +243,31 @@ fn run(cli: &Cli) -> Result<()> {
             );
         });
         cx.on_action(quit_spread);
+        cx.on_action(|_: &OpenSettings, cx| {
+            if let Err(error) = settings_window::open(cx) {
+                eprintln!("{error:#}");
+            }
+        });
+        let strings = settings::global().strings();
         cx.set_menus(vec![
             Menu {
-                name: "Spread".into(),
+                name: strings.app_menu.into(),
                 items: vec![
-                    MenuItem::os_submenu("Services", SystemMenuType::Services),
+                    MenuItem::os_submenu(strings.menu_services, SystemMenuType::Services),
                     MenuItem::separator(),
-                    MenuItem::action("Quit Spread", QuitSpread),
+                    MenuItem::action(strings.menu_settings, OpenSettings),
+                    MenuItem::separator(),
+                    MenuItem::action(strings.menu_quit, QuitSpread),
                 ],
             },
             Menu {
-                name: "File".into(),
+                name: strings.menu_file.into(),
                 items: vec![
-                    MenuItem::action("Open...", OpenDocument),
+                    MenuItem::action(strings.menu_open, OpenDocument),
                     MenuItem::separator(),
-                    MenuItem::action("Find", OpenSearch),
+                    MenuItem::action(strings.menu_find, OpenSearch),
                     MenuItem::separator(),
-                    MenuItem::action("Close File", CloseFile),
+                    MenuItem::action(strings.menu_close_file, CloseFile),
                 ],
             },
         ]);
@@ -490,11 +540,14 @@ fn open_loaded_workbook_window(
     cx: &mut App,
 ) -> Result<()> {
     let title = format!("spread - {}", workbook.display_name());
-    let bounds = Bounds::centered(None, size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)), cx);
+    let bounds = window_bounds(cx, WINDOW_WIDTH, WINDOW_HEIGHT);
 
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(MIN_WINDOW_SIZE),
+            is_resizable: true,
+            is_minimizable: true,
             titlebar: Some(TitlebarOptions {
                 title: Some(title.clone().into()),
                 appears_transparent: true,
@@ -524,6 +577,26 @@ fn open_loaded_workbook_window(
     Ok(())
 }
 
+/// Initial window bounds that always fit the primary display.
+///
+/// GPUI window sizes are logical pixels, so on a 150%-scaled 1080p laptop a
+/// hard-coded 1100x720 window would be 1650x1080 physical pixels and hang off
+/// the screen. Clip to the display and keep the window centered instead.
+fn window_bounds(cx: &App, width: f32, height: f32) -> Bounds<gpui::Pixels> {
+    let Some(display) = cx.primary_display() else {
+        return Bounds::centered(None, size(px(width), px(height)), cx);
+    };
+    let available = display.bounds();
+    // Leave room for the taskbar and window shadows.
+    let max_width = available.size.width * 0.9;
+    let max_height = available.size.height * 0.9;
+    Bounds::centered(
+        Some(display.id()),
+        size(px(width).min(max_width), px(height).min(max_height)),
+        cx,
+    )
+}
+
 fn open_splash_window(
     cx: &mut App,
     show_splash_after_document_close: Rc<Cell<bool>>,
@@ -531,10 +604,11 @@ fn open_splash_window(
     splash_loading: Rc<Cell<bool>>,
     splash_loading_filename: Rc<RefCell<Option<String>>>,
 ) -> Result<()> {
-    let bounds = Bounds::centered(None, size(px(SPLASH_WIDTH), px(SPLASH_HEIGHT)), cx);
+    let bounds = window_bounds(cx, SPLASH_WIDTH, SPLASH_HEIGHT);
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(420.0), px(300.0))),
             titlebar: Some(TitlebarOptions {
                 title: Some(APP_NAME.into()),
                 appears_transparent: true,
@@ -600,6 +674,8 @@ impl Render for SplashScreen {
         let error = self.error.borrow().clone();
         let loading = self.loading.get();
         let loading_filename = self.loading_filename.borrow().clone();
+        let lang = settings::global().language();
+        let strings = lang.strings();
 
         div()
             .id("splash-screen")
@@ -617,7 +693,7 @@ impl Render for SplashScreen {
             ))
             .bg(rgb(SPLASH_BG))
             .text_color(rgb(SPLASH_TEXT))
-            .font_family("Arial")
+            .font_family(lang.ui_font_family())
             .flex()
             .flex_col()
             .child(splash_title_bar())
@@ -628,26 +704,26 @@ impl Render for SplashScreen {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap_3()
+                    .gap_2()
                     .px(px(32.0))
-                    .pb(px(32.0))
+                    .pb(px(14.0))
                     .child(
                         img(Arc::clone(&SPREAD_LOGO))
-                            .w(px(96.0))
-                            .h(px(96.0))
+                            .w(px(84.0))
+                            .h(px(84.0))
                             .flex_none(),
                     )
                     .child(
                         div()
-                            .text_size(px(34.0))
+                            .text_size(px(30.0))
                             .font_weight(FontWeight::BOLD)
                             .child(APP_NAME),
                     )
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(px(12.0))
                             .text_color(rgb(SPLASH_MUTED_TEXT))
-                            .child(format!("Version {APP_VERSION}")),
+                            .child(strings.version(APP_VERSION)),
                     )
                     .when(!loading, |content| {
                         content.child(open_button(
@@ -657,7 +733,8 @@ impl Render for SplashScreen {
                             Rc::clone(&self.loading_filename),
                         ))
                     })
-                    .child(status_line(error, loading, loading_filename)),
+                    .child(status_line(strings, error, loading, loading_filename))
+                    .child(settings_link(strings.settings_title)),
             )
     }
 }
@@ -667,9 +744,40 @@ fn splash_title_bar() -> Div {
         .h(px(44.0))
         .w_full()
         .flex_none()
-        .on_mouse_down(MouseButton::Left, |_, window, _| {
-            window.start_window_move();
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .id("splash-title-drag")
+                .flex_1()
+                .h_full()
+                .window_control_area(gpui::WindowControlArea::Drag)
+                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                    window.start_window_move();
+                }),
+        )
+        .child(ui::window_controls(true))
+}
+
+/// Small text button that opens the settings window from the splash screen.
+fn settings_link(label: &'static str) -> impl IntoElement {
+    div()
+        .id("splash-settings")
+        .mt(px(4.0))
+        .px(px(8.0))
+        .h(px(22.0))
+        .flex()
+        .items_center()
+        .text_size(px(12.0))
+        .text_color(rgb(SPLASH_MUTED_TEXT))
+        .cursor_pointer()
+        .hover(|link| link.text_color(rgb(SPLASH_BUTTON_BG)))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            if let Err(error) = settings_window::open(cx) {
+                eprintln!("{error:#}");
+            }
         })
+        .child(label)
 }
 
 fn open_button(
@@ -679,6 +787,7 @@ fn open_button(
     splash_loading_filename: Rc<RefCell<Option<String>>>,
 ) -> Div {
     let loading = splash_loading.get();
+    let label = settings::global().strings().open_file;
     div()
         .mt(px(12.0))
         .px(px(20.0))
@@ -704,10 +813,15 @@ fn open_button(
                 cx,
             );
         })
-        .child("Open file")
+        .child(label)
 }
 
-fn status_line(error: Option<String>, loading: bool, loading_filename: Option<String>) -> Div {
+fn status_line(
+    strings: &'static i18n::Strings,
+    error: Option<String>,
+    loading: bool,
+    loading_filename: Option<String>,
+) -> Div {
     div()
         .h(px(18.0))
         .max_w(px(420.0))
@@ -719,8 +833,8 @@ fn status_line(error: Option<String>, loading: bool, loading_filename: Option<St
         }))
         .child(if loading {
             loading_filename.map_or_else(
-                || "Opening workbook…".to_owned(),
-                |filename| format!("Opening {filename}…"),
+                || strings.opening_workbook.to_owned(),
+                |filename| strings.opening(&filename),
             )
         } else {
             error.unwrap_or_default()
@@ -742,6 +856,14 @@ struct Cli {
     #[arg(long, value_enum, default_value_t = DisplayMode::Gui)]
     display: DisplayMode,
 
+    /// Register Spread as the `.xlsx` handler for the current user, then exit.
+    #[arg(long)]
+    associate_xlsx: bool,
+
+    /// Remove Spread's `.xlsx` association for the current user, then exit.
+    #[arg(long)]
+    unassociate_xlsx: bool,
+
     /// Spreadsheet file to open.
     path: Option<PathBuf>,
 }
@@ -757,10 +879,25 @@ enum DisplayMode {
 }
 
 fn validate_output_mode(cli: &Cli) -> Result<()> {
-    let output_modes = usize::from(cli.list_sheets) + usize::from(cli.display != DisplayMode::Gui);
+    let output_modes = usize::from(cli.list_sheets)
+        + usize::from(cli.display != DisplayMode::Gui)
+        + usize::from(cli.associate_xlsx)
+        + usize::from(cli.unassociate_xlsx);
 
     if output_modes > 1 {
-        bail!("choose only one output mode: --list-sheets or --display");
+        bail!(
+            "choose only one output mode: --list-sheets, --display, --associate-xlsx, or --unassociate-xlsx"
+        );
+    }
+
+    if cli.associate_xlsx || cli.unassociate_xlsx {
+        if !system::FILE_ASSOCIATIONS_SUPPORTED {
+            bail!("file associations are only supported on Windows");
+        }
+        if cli.path.is_some() || cli.sheet.is_some() {
+            bail!("--associate-xlsx and --unassociate-xlsx do not take a file argument");
+        }
+        return Ok(());
     }
 
     if cli.path.is_none()
@@ -797,7 +934,21 @@ fn file_url_to_path(url: &str) -> Option<PathBuf> {
     let path = url
         .strip_prefix("file://localhost/")
         .or_else(|| url.strip_prefix("file:///"))?;
-    Some(PathBuf::from(format!("/{}", percent_decode(path)?)))
+    let decoded = percent_decode(path)?;
+
+    // Windows file URLs look like `file:///C:/dir/book.xlsx`, so the remainder
+    // after the scheme prefix already carries the drive letter and must not be
+    // turned into a root-relative path.
+    if has_windows_drive_prefix(&decoded) {
+        return Some(PathBuf::from(decoded));
+    }
+
+    Some(PathBuf::from(format!("/{decoded}")))
+}
+
+fn has_windows_drive_prefix(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 fn percent_decode(value: &str) -> Option<String> {
@@ -838,7 +989,7 @@ fn print_sheet_list(workbook: &workbook::WorkbookData) {
 fn print_terminal_table(sheet: &workbook::SheetData) {
     let mut table = Table::new();
     table
-        .load_preset(UTF8_FULL)
+        .load_style(UTF8_FULL)
         .set_content_arrangement(ContentArrangement::Dynamic);
 
     let header = std::iter::once(String::new())
@@ -1057,6 +1208,19 @@ mod tests {
         assert_eq!(
             file_url_to_path("file://localhost/Users/samuel/book.csv").as_deref(),
             Some(Path::new("/Users/samuel/book.csv"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn converts_windows_file_urls_to_paths() {
+        assert_eq!(
+            file_url_to_path("file:///C:/Users/samuel/My%20File.xlsx").as_deref(),
+            Some(Path::new("C:/Users/samuel/My File.xlsx"))
+        );
+        assert_eq!(
+            file_url_to_path("file:///D:/tmp/book.csv").as_deref(),
+            Some(Path::new("D:/tmp/book.csv"))
         );
     }
 
